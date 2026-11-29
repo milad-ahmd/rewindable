@@ -9,6 +9,7 @@
 - Waiting notifications: `Engine(on_waiting=...)` is called once per approval or signal a run starts waiting on; `--notify-url URL` (or `REWINDABLE_NOTIFY_URL`) on `start`, `resume`, `rewind`, `approve`, `signal`, `worker` and `ui` POSTs it as JSON, or as a Slack message for Slack webhooks. Failures only print a warning. Journals get a `signals.notified_at` column on open.
 - `NonDeterminismError` now carries `key`, `journal` and `code`.
 - Approval code: `rewindable approval-code set` makes approving need a code only a human holds, so an agent with a shell tool can no longer approve its own gated calls. The CLI prompts for it, the web UI has a code field, and `Engine.approve`/`signal` take `code=`. Rejecting never needs it; only its SHA-256 is stored; approvals that skip the check are read as rejections. Inspired by the decider code in [life-distributable](https://github.com/mattabate/life-distributable).
+- Fix: a step whose result is not JSON-serializable was retried, so its side effect (a charge, an email, a paid model call) ran up to `retries + 1` times. It now fails at once.
 - Fix: `rewind --to <parallel group>` replayed branches that finished before the group was resumed, so a tool inside the group was never re-run. Rewinding to a step now always re-runs everything inside it. Reported by [@mattabate](https://github.com/mattabate) in [#1](https://github.com/milad-ahmd/rewindable/issues/1).
 
 ## 0.2.0

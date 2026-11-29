@@ -144,6 +144,21 @@ def test_retries(engine):
     assert step.attempts == 3
 
 
+def test_unsaveable_result_is_not_retried(engine):
+    charges = {"n": 0}
+
+    def charge():
+        charges["n"] += 1  # the side effect has happened by the time the result is saved
+        return object()
+
+    result = engine.run(lambda ctx: ctx.step("charge", charge, retries=3, backoff=0))
+    assert result.status == "failed"
+    assert "JSON-serializable" in result.error
+    assert charges["n"] == 1
+    [step] = engine.store.steps(result.run_id)
+    assert (step.status, step.attempts) == ("failed", 1)
+
+
 def test_results_are_json_round_tripped_consistently(engine):
     outputs = []
 

@@ -28,7 +28,7 @@ On replay each completed step is checked by **name and kind**. If the journal sa
 
 **A normal run.** A row in `steps` is inserted as `running` before the function is called and set to `completed` with its JSON output after it returns. Outputs go through a JSON round trip on the first execution too, so your code sees the same types (for example, lists, never tuples) on first execution and on replay.
 
-**An exception in a step.** The step is retried `retries` times with exponential backoff. If it still fails, the step is marked `failed`, the exception propagates, and the run is marked `failed`. `resume` replays every completed step and runs the failed one again.
+**An exception in a step.** The step is retried `retries` times with exponential backoff. If it still fails, the step is marked `failed`, the exception propagates, and the run is marked `failed`. A result that cannot be stored as JSON fails the step at once, with no retries, because the function has already run. `resume` replays every completed step and runs the failed one again.
 
 **A hard crash** (`kill -9`, OOM, power loss). The run stays `running` with one step stuck in `running`. `resume` treats that step as never finished and runs it again.
 

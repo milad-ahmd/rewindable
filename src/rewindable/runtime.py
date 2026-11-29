@@ -273,7 +273,6 @@ class Context:
             token = _current_step.set(StepInfo(self.run_id, key, name, attempt))
             try:
                 value = fn(*args, **(kwargs or {}))
-                output = json.loads(dumps(value))
             except Exception as exc:
                 if attempt <= retries:
                     time.sleep(backoff * 2 ** (attempt - 1))
@@ -285,6 +284,13 @@ class Context:
                 self._local.in_step = False
             break
 
+        # Outside the retry loop: fn already ran, and running it again (a second
+        # charge, email or paid model call) cannot fix a result that is not JSON.
+        try:
+            output = json.loads(dumps(value))
+        except Exception as exc:
+            self._store.fail_step(self.run_id, key, _format_exc(exc), attempts=attempt)
+            raise
         extra = accounting(output) if accounting else {}
         self._store.complete_step(self.run_id, key, output, attempts=attempt, **extra)
         with self._stats.lock:
