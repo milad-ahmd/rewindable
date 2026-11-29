@@ -215,6 +215,7 @@ class Context:
     def _step_failed(self, key: str, exc: BaseException, attempts: int) -> None:
         failure = {"type": f"{type(exc).__module__}:{type(exc).__qualname__}", "message": str(exc)}
         self._store.fail_step(self.run_id, key, _format_exc(exc), attempts=attempts, failure=failure)
+        _tag(exc, key)
         with self._counter_lock:
             self._failed = key
 
@@ -235,7 +236,7 @@ class Context:
         if rec.status == "failed":
             with self._stats.lock:
                 self._stats.replayed += 1
-            raise _replayed_failure(rec, self._run.workflow)
+            raise _tag(_replayed_failure(rec, self._run.workflow), key)
         count, cost = 1, rec.cost_usd
         if kind == "parallel":  # the group's branches are skipped along with it
             nested = self._store.subtree_usage(self.run_id, key)
@@ -835,6 +836,9 @@ class Engine:
                 self.store.set_status(run.id, "waiting", wake_at=suspended.wake_at)
                 waiting_on = suspended.keys
             except Exception as exc:  # noqa: BLE001 - recorded in the journal
+                # A step after the failure (a `finally:` cleanup, or `except: ...; raise`)
+                # marked it handled, but it escaped: a resume should run it again.
+                self.store.clear_handled(run.id, _escaped_steps(exc))
                 self.store.set_status(run.id, "failed", error=_format_exc(exc))
             else:
                 self.store.set_status(run.id, "completed", output=output)
@@ -956,6 +960,28 @@ def load_workflow(ref: str) -> Workflow:
 def _script_module(path: str) -> str:
     """The module name a workflow script is loaded under by :func:`load_workflow`."""
     return "rewindable_wf_" + hashlib.sha1(str(Path(path)).encode()).hexdigest()[:10]
+
+
+def _tag(exc: BaseException, key: str) -> BaseException:
+    """Remember on the exception which step keys it failed (a branch step and its group)."""
+    try:
+        exc.__dict__.setdefault("_rewindable_steps", []).append(key)
+    except (AttributeError, TypeError):  # an exception object without a __dict__
+        pass
+    return exc
+
+
+def _escaped_steps(exc: BaseException) -> list[str]:
+    """Steps whose failure left the workflow as ``exc`` or its ``raise ... from`` causes.
+    Not ``__context__``: a fallback that fails inside ``except`` did handle the first error."""
+    keys: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        keys.extend(getattr(current, "_rewindable_steps", ()))
+        current = current.__cause__
+    return keys
 
 
 def _replayed_failure(rec: StepRecord, workflow: str) -> StepFailed:

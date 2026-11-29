@@ -358,6 +358,12 @@ class Store:
             (error, attempts, time.time(), dumps(failure), run_id, key),
         )
 
+    def clear_handled(self, run_id: str, keys: list[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE steps SET handled = 0 WHERE run_id = ? AND key = ?", [(run_id, k) for k in keys]
+            )
+
     def mark_handled(self, run_id: str, key: str) -> None:
         """The workflow caught this step's failure and went on: replay raises it again."""
         self._write("UPDATE steps SET handled = 1 WHERE run_id = ? AND key = ? AND status = 'failed'", (run_id, key))

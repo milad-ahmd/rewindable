@@ -252,3 +252,51 @@ def test_journals_without_the_new_columns_open(tmp_path):
     conn.close()
     step = Store(path).get_step("run_old", "1")
     assert (step.status, step.handled, step.failure) == ("failed", False, None)  # re-run, as before
+
+
+class Wrapped(Exception):
+    pass
+
+
+@pytest.mark.parametrize("ending", ["finally", "reraise", "raise from"])
+def test_a_failure_that_escapes_after_another_step_is_retried(engine, ending):
+    flaky = Flaky()
+
+    def flow(ctx):
+        if ending == "finally":
+            try:
+                return ctx.step("fetch", flaky)
+            finally:
+                ctx.step("cleanup", lambda: "cleaned")
+        try:
+            return ctx.step("fetch", flaky)
+        except ConnectionError as exc:
+            ctx.step("alert", lambda: "paged")
+            if ending == "reraise":
+                raise
+            raise Wrapped("fetch failed") from exc
+
+    first = engine.run(flow)
+    assert first.status == "failed"
+    assert engine.store.get_step(first.run_id, "1").handled is False
+    flaky.down = False
+    second = engine.resume(first.run_id, flow)
+    assert second.ok and second.output == "fresh" and flaky.calls == 2
+
+
+def test_a_fallback_that_fails_inside_except_keeps_the_first_failure_handled(engine):
+    flaky, fallback = Flaky(), Flaky(ValueError("cache empty"))
+
+    def flow(ctx):
+        try:
+            return ctx.step("fetch", flaky)
+        except ConnectionError:
+            return ctx.step("fallback", fallback)
+
+    first = engine.run(flow)
+    assert first.status == "failed" and "cache empty" in first.error
+    assert engine.store.get_step(first.run_id, "1").handled is True
+    flaky.down = fallback.down = False
+    second = engine.resume(first.run_id, flow)
+    assert second.ok and second.output == "fresh"  # the fallback ran again, the fetch did not
+    assert (flaky.calls, fallback.calls) == (1, 2)
