@@ -450,8 +450,9 @@ class Store:
     def fork(self, run_id: str, at_key: str, *, input: Any = ..., budget: Any = ...) -> Run:
         """Copy a run's journal up to (not including) ``at_key`` into a new run.
 
-        Steps that started before ``at_key`` are kept (completed ones, and failures the
-        workflow handled, so it takes the same path again), except for steps that enclose
+        Steps that started before ``at_key``, or ran in another branch of a parallel group
+        around it, are kept (completed ones, and failures the workflow handled, so it takes
+        the same path again), except for steps that enclose
         it (a parallel group around the target), which have to run again so that the
         target itself is re-executed, and steps inside it. A group restarted on resume
         is re-begun after the branches it finished earlier, so those branches can have
@@ -471,7 +472,7 @@ class Store:
         kept = [
             s
             for s in self.steps(source.id)
-            if s.seq < target.seq
+            if (s.seq < target.seq or _other_branch(s.key, at_key))
             and (s.status == "completed" or (s.status == "failed" and s.handled))
             and not at_key.startswith(s.key + ".")
             and not s.key.startswith(at_key + ".")
@@ -501,6 +502,19 @@ class Store:
                     ),
                 )
         return child
+
+
+def _other_branch(key: str, target: str) -> bool:
+    """True if ``key`` and ``target`` are in different branches of one parallel group.
+    Such a step is kept by a rewind whenever it ran: branches run concurrently, so its
+    start relative to the target is down to thread timing, and it does not depend on it."""
+    a, b = key.split("."), target.split(".")
+    common = 0
+    while common < min(len(a), len(b)) and a[common] == b[common]:
+        common += 1
+    # Keys alternate step and branch index (group.branch.step...): diverging at a branch
+    # index, with both keys going on below it, means two branches of the same group.
+    return common % 2 == 1 and common < len(a) and common < len(b)
 
 
 def _run(row: sqlite3.Row) -> Run:

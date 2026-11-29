@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import textwrap
+import threading
 
 import pytest
 
@@ -283,6 +284,36 @@ def test_rewind_into_a_parallel_branch_reruns_the_enclosing_group(engine):
     branched = engine.rewind(original.run_id, "1.1.1", flow)
     assert branched.ok
     assert seen.calls == {"left": 1, "right": 2}
+
+
+def test_rewind_into_a_branch_keeps_a_sibling_that_started_later(engine):
+    seen, right_done = Counter(), threading.Event()
+
+    def left(c):
+        right_done.wait(5)  # make the sibling start after the rewind target
+        return c.step("left", seen("left"))
+
+    def right(c):
+        value = c.step("right", seen("right"))
+        right_done.set()
+        return value
+
+    original = engine.run(lambda ctx: ctx.parallel([left, right]))
+    steps = {s.key: s.seq for s in engine.store.steps(original.run_id)}
+    assert steps["1.0.1"] > steps["1.1.1"]
+    branched = engine.rewind(original.run_id, "1.1.1", lambda ctx: ctx.parallel([left, right]))
+    assert branched.ok
+    assert seen.calls == {"left": 1, "right": 2}
+
+
+def test_other_branch():
+    from rewindable.store import _other_branch
+
+    assert _other_branch("1.0.1", "1.1.1") and _other_branch("3.0.2.1.1", "3.1.1")
+    assert not _other_branch("1.1.2", "1.1.1")  # same branch: start order decides
+    assert not _other_branch("1", "1.1.1")  # the enclosing group
+    assert not _other_branch("2", "1.1.1")  # after the group
+    assert _other_branch("3.0.2.0.1", "3.0.2.1.1")  # two branches of a nested group
 
 
 def test_now_and_uuid_are_stable_across_replays(engine):
