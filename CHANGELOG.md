@@ -12,6 +12,7 @@
 - Fix: a step whose result is not JSON-serializable was retried, so its side effect (a charge, an email, a paid model call) ran up to `retries + 1` times. It now fails at once.
 - Fix: an agent tool that returned a datetime, set or other non-JSON value failed the whole run after the tool had run, and every resume ran it again. Such values are now stored as the text the model sees.
 - Fix: a workflow script that raised while being imported stayed half-loaded in the process, so a running worker or `rewindable ui` kept failing with "has no attribute" even after the file was fixed.
+- Fix: `rewindable resume --max-cost` (or `--max-tokens`, and the same on `rewind`) replaced the run's whole budget, so the other limits were silently dropped. The flags now change only the limits they name.
 - Fix: `rewind --to <parallel group>` replayed branches that finished before the group was resumed, so a tool inside the group was never re-run. Rewinding to a step now always re-runs everything inside it. Reported by [@mattabate](https://github.com/mattabate) in [#1](https://github.com/milad-ahmd/rewindable/issues/1).
 
 ## 0.2.0

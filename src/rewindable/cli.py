@@ -458,20 +458,27 @@ def cmd_approval_code(engine: Engine, args: argparse.Namespace) -> int:
     return 0
 
 
-def _budget(args: argparse.Namespace) -> Budget | None:
+def _budget(args: argparse.Namespace, current: dict | None = None) -> Budget | None:
+    """The flags given, on top of ``current`` (a run's stored budget), so raising
+    one limit on resume or rewind keeps the others."""
     if args.max_cost is None and args.max_tokens is None:
         return None
-    return Budget(max_cost_usd=args.max_cost, max_tokens=args.max_tokens)
+    budget = Budget(**(current or {}))
+    if args.max_cost is not None:
+        budget.max_cost_usd = args.max_cost
+    if args.max_tokens is not None:
+        budget.max_tokens = args.max_tokens
+    return budget
 
 
 def cmd_resume(engine: Engine, args: argparse.Namespace) -> int:
-    result = engine.resume(args.run, budget=_budget(args))
+    result = engine.resume(args.run, budget=_budget(args, engine.store.get_run(args.run).budget))
     print_result(result)
     return 0 if result.status != "failed" else 1
 
 
 def cmd_rewind(engine: Engine, args: argparse.Namespace) -> int:
-    kwargs: dict[str, Any] = {"budget": _budget(args)}
+    kwargs: dict[str, Any] = {"budget": _budget(args, engine.store.get_run(args.run).budget)}
     if args.input is not None:
         kwargs["input"] = json.loads(args.input)
     result = engine.rewind(args.run, args.to, **kwargs)

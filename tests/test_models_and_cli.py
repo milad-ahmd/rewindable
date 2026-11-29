@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rewindable import AnthropicModel, Engine, OpenAICompatModel, ScriptedModel, call, calls
+from rewindable import AnthropicModel, Budget, Engine, OpenAICompatModel, ScriptedModel, call, calls
 from rewindable.cli import main
 from rewindable.models import from_openai_response, priced_cost, to_openai_messages
 
@@ -206,3 +206,15 @@ def test_signal_payload_json(tmp_path):
     run = engine.run(flow)
     engine.signal(run.run_id, "choice", json.loads('{"pick": 2}'))
     assert engine.resume(run.run_id, flow).output == {"pick": 2}
+
+
+def test_cli_max_cost_keeps_the_other_limits(tmp_path, approval_script, capsys):
+    db = str(tmp_path / "runs.db")
+    engine = Engine(db)
+    first = engine.run(approval_script, "1.0.0", budget=Budget(max_tokens=500, max_llm_calls=3))
+    assert main(["--db", db, "resume", first.run_id, "--max-cost", "5"]) == 0
+    assert engine.store.get_run(first.run_id).budget == {"max_cost_usd": 5.0, "max_tokens": 500, "max_llm_calls": 3}
+
+    assert main(["--db", db, "rewind", first.run_id, "--to", "1", "--max-tokens", "900"]) == 0
+    child = next(r for r in engine.store.list_runs() if r.parent_run_id == first.run_id)
+    assert child.budget == {"max_cost_usd": 5.0, "max_tokens": 900, "max_llm_calls": 3}
