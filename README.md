@@ -147,7 +147,7 @@ started = ctx.now()
 data = ctx.step("fetch", lambda: requests.get(url).json())
 ```
 
-If you change the workflow so that step 4 is now a different step, `resume` raises `NonDeterminismError` instead of feeding the wrong cached result to the wrong code. Use `rewind --to 4` to branch from the last step that still matches, run `rewindable check` before deploying to find such runs, and wrap deliberate changes in `ctx.patched` (below). [How it works](https://github.com/milad-ahmd/rewindable/blob/main/docs/how-it-works.md) covers the journal, step keys, parallel branches and the exact guarantees.
+If you change the workflow so that step 4 is now a different step, `resume` raises `NonDeterminismError` instead of feeding the wrong cached result to the wrong code. Use `rewind --to 4` to branch from the last step that still matches, run `rewindable check` before deploying to find such runs, and wrap deliberate changes in `ctx.patched` (below). A step failure your code catches is replayed as the same exception, not re-run, so a `try`/`except` around a step takes the same branch on every resume. [How it works](https://github.com/milad-ahmd/rewindable/blob/main/docs/how-it-works.md) covers the journal, step keys, parallel branches and the exact guarantees.
 
 ## CLI
 

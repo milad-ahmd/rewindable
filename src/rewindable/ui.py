@@ -59,6 +59,7 @@ def step_view(step: StepRecord) -> dict:
         "cost_usd": step.cost_usd,
         "output": step.output,
         "error": step.error,
+        "handled": step.handled,
     }
 
 

@@ -145,7 +145,7 @@ const preview = (v, n = 90) => {
 const textOf = (blocks) => (blocks || []).filter((b) => b.type === "text").map((b) => b.text).join("");
 
 function summary(step) {
-  if (step.status === "failed") return (step.error || "failed").trim().split("\n").pop();
+  if (step.status === "failed") return (step.error || "failed").trim().split("\n").pop() + (step.handled ? " (handled by the workflow)" : "");
   if (step.status === "running") return step.kind === "timer" && step.output ? "sleeping, wakes in " + until(step.output.wake_at) : "in progress";
   const out = step.output;
   if (step.kind === "llm" && out) {

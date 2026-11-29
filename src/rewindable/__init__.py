@@ -14,6 +14,7 @@ from .errors import (
     RewindableError,
     RunLocked,
     RunNotFound,
+    StepFailed,
     WorkflowNotFound,
 )
 from .models import AnthropicModel, Model, OpenAICompatModel, ScriptedModel, call, calls, text_of
@@ -45,6 +46,7 @@ __all__ = [
     "RunResult",
     "ScriptedModel",
     "StepDiff",
+    "StepFailed",
     "StepInfo",
     "Store",
     "Tool",

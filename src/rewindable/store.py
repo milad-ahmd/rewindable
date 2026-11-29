@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS steps (
     cost_usd      REAL NOT NULL DEFAULT 0,
     started_at    REAL NOT NULL,
     finished_at   REAL,
+    failure       TEXT,
+    handled       INTEGER NOT NULL DEFAULT 0,
     UNIQUE (run_id, key)
 );
 CREATE TABLE IF NOT EXISTS signals (
@@ -74,6 +76,7 @@ CREATE INDEX IF NOT EXISTS runs_by_status ON runs (status, created_at);
 # Columns added after 0.1.0; journals created by older versions get them on open.
 MIGRATIONS = {
     "runs": {"wake_at": "REAL", "lease_owner": "TEXT", "lease_expires": "REAL"},
+    "steps": {"failure": "TEXT", "handled": "INTEGER NOT NULL DEFAULT 0"},
     "signals": {
         "consumed_at": "REAL",
         "approval": "INTEGER NOT NULL DEFAULT 0",
@@ -142,6 +145,8 @@ class StepRecord:
     cost_usd: float
     started_at: float
     finished_at: float | None
+    failure: dict | None = None  # {"type": "module:qualname", "message": str} of a failed step
+    handled: bool = False  # the workflow caught the failure and went on to its next step
 
     @property
     def depth(self) -> int:
@@ -346,11 +351,16 @@ class Store:
             (dumps(output), attempts, input_tokens, output_tokens, cost_usd, time.time(), run_id, key),
         )
 
-    def fail_step(self, run_id: str, key: str, error: str, *, attempts: int) -> None:
+    def fail_step(self, run_id: str, key: str, error: str, *, attempts: int, failure: dict | None = None) -> None:
         self._write(
-            "UPDATE steps SET status = 'failed', error = ?, attempts = ?, finished_at = ? WHERE run_id = ? AND key = ?",
-            (error, attempts, time.time(), run_id, key),
+            "UPDATE steps SET status = 'failed', error = ?, attempts = ?, finished_at = ?, failure = ?, handled = 0"
+            " WHERE run_id = ? AND key = ?",
+            (error, attempts, time.time(), dumps(failure), run_id, key),
         )
+
+    def mark_handled(self, run_id: str, key: str) -> None:
+        """The workflow caught this step's failure and went on: replay raises it again."""
+        self._write("UPDATE steps SET handled = 1 WHERE run_id = ? AND key = ? AND status = 'failed'", (run_id, key))
 
     def subtree_usage(self, run_id: str, key: str) -> dict:
         """Step count and cost of everything nested under ``key`` (a parallel group)."""
@@ -440,7 +450,8 @@ class Store:
     def fork(self, run_id: str, at_key: str, *, input: Any = ..., budget: Any = ...) -> Run:
         """Copy a run's journal up to (not including) ``at_key`` into a new run.
 
-        Steps that started before ``at_key`` are kept, except for steps that enclose
+        Steps that started before ``at_key`` are kept (completed ones, and failures the
+        workflow handled, so it takes the same path again), except for steps that enclose
         it (a parallel group around the target), which have to run again so that the
         target itself is re-executed, and steps inside it. A group restarted on resume
         is re-begun after the branches it finished earlier, so those branches can have
@@ -461,28 +472,32 @@ class Store:
             s
             for s in self.steps(source.id)
             if s.seq < target.seq
-            and s.status == "completed"
+            and (s.status == "completed" or (s.status == "failed" and s.handled))
             and not at_key.startswith(s.key + ".")
             and not s.key.startswith(at_key + ".")
         ]
         with self._lock, self._conn:
             for s in kept:
                 self._conn.execute(
-                    "INSERT INTO steps (run_id, key, name, kind, status, output, attempts, input_tokens,"
-                    " output_tokens, cost_usd, started_at, finished_at)"
-                    " VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO steps (run_id, key, name, kind, status, output, error, attempts, input_tokens,"
+                    " output_tokens, cost_usd, started_at, finished_at, failure, handled)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         child.id,
                         s.key,
                         s.name,
                         s.kind,
+                        s.status,
                         dumps(s.output),
+                        s.error,
                         s.attempts,
                         s.input_tokens,
                         s.output_tokens,
                         s.cost_usd,
                         s.started_at,
                         s.finished_at,
+                        dumps(s.failure),
+                        int(s.handled),
                     ),
                 )
         return child
@@ -523,6 +538,8 @@ def _step(row: sqlite3.Row) -> StepRecord:
         cost_usd=row["cost_usd"],
         started_at=row["started_at"],
         finished_at=row["finished_at"],
+        failure=loads(row["failure"]),
+        handled=bool(row["handled"]),
     )
 
 

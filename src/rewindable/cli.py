@@ -75,7 +75,8 @@ def preview(value: Any, width: int = 60) -> str:
 
 def step_summary(step: StepRecord) -> str:
     if step.status == "failed":
-        return paint((step.error or "").strip().splitlines()[-1] if step.error else "failed", "31")
+        error = (step.error or "").strip().splitlines()[-1] if step.error else "failed"
+        return paint(error + (" (handled by the workflow)" if step.handled else ""), "31")
     if step.status == "running":
         if step.kind == "timer" and isinstance(step.output, dict):
             return dim(f"sleeping, wakes in {max(0, int(step.output['wake_at'] - time.time()))}s")

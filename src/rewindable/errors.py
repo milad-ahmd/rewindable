@@ -41,6 +41,24 @@ class NestedStepError(RewindableError):
     """
 
 
+class StepFailed(RewindableError):
+    """A step failure the workflow caught, raised again on replay instead of re-running the step.
+
+    When the original exception class is loaded, the raised object is an instance of it
+    too, with the same class name and message, so ``except ConnectionError:`` around a
+    step behaves the same on every replay. Custom attributes of the original are not
+    restored. ``key`` and ``name`` say which step it was; ``error`` is the recorded traceback.
+    """
+
+    key: str = ""
+    name: str = ""
+    error: str = ""
+    message: str = ""
+
+    def __str__(self) -> str:
+        return self.message
+
+
 class WorkflowNotFound(RewindableError):
     """The workflow recorded for a run could not be imported."""
 

@@ -28,11 +28,12 @@ from .errors import (
     NestedStepError,
     NonDeterminismError,
     RunLocked,
+    StepFailed,
     Suspended,
     Unrecorded,
     WorkflowNotFound,
 )
-from .store import Run, Store, dumps
+from .store import Run, StepRecord, Store, dumps
 
 if TYPE_CHECKING:
     from .models import Model
@@ -185,6 +186,9 @@ class Context:
         self._counter_lock = threading.Lock()
         self._local = threading.local()
         self._stats = stats or _Stats()
+        # Key of a step that just failed for real. If this context asks for another key,
+        # the workflow caught the failure, and replays must raise it instead of re-running.
+        self._failed: str | None = None
         # A dry replay (Engine.check) only reads the journal: the first step it has
         # no result for raises Unrecorded instead of running.
         self._dry = dry
@@ -202,12 +206,23 @@ class Context:
     def _next_key(self) -> str:
         with self._counter_lock:
             self._counter += 1
-            return f"{self._prefix}{self._counter}"
+            handled, self._failed = self._failed, None
+            key = f"{self._prefix}{self._counter}"
+        if handled:
+            self._store.mark_handled(self.run_id, handled)
+        return key
+
+    def _step_failed(self, key: str, exc: BaseException, attempts: int) -> None:
+        failure = {"type": f"{type(exc).__module__}:{type(exc).__qualname__}", "message": str(exc)}
+        self._store.fail_step(self.run_id, key, _format_exc(exc), attempts=attempts, failure=failure)
+        with self._counter_lock:
+            self._failed = key
 
     def _replay(self, key: str, name: str, kind: str):
-        """Return the journaled record for ``key`` if it completed, else None."""
+        """Return the journaled record for ``key`` if it completed, raise its error again
+        if it failed and the workflow handled that, else return None (run it)."""
         rec = self._store.get_step(self.run_id, key)
-        if rec is None or rec.status != "completed":
+        if rec is None or not (rec.status == "completed" or (rec.status == "failed" and rec.handled)):
             return None
         if rec.name != name or rec.kind != kind:
             raise NonDeterminismError(
@@ -217,6 +232,10 @@ class Context:
                 journal=rec.name if rec.kind == kind else f"{rec.kind} {rec.name}",
                 code=name if rec.kind == kind else f"{kind} {name}",
             )
+        if rec.status == "failed":
+            with self._stats.lock:
+                self._stats.replayed += 1
+            raise _replayed_failure(rec, self._run.workflow)
         count, cost = 1, rec.cost_usd
         if kind == "parallel":  # the group's branches are skipped along with it
             nested = self._store.subtree_usage(self.run_id, key)
@@ -277,7 +296,7 @@ class Context:
                 if attempt <= retries:
                     time.sleep(backoff * 2 ** (attempt - 1))
                     continue
-                self._store.fail_step(self.run_id, key, _format_exc(exc), attempts=attempt)
+                self._step_failed(key, exc, attempt)
                 raise
             finally:
                 _current_step.reset(token)
@@ -289,7 +308,7 @@ class Context:
         try:
             output = json.loads(dumps(value))
         except Exception as exc:
-            self._store.fail_step(self.run_id, key, _format_exc(exc), attempts=attempt)
+            self._step_failed(key, exc, attempt)
             raise
         extra = accounting(output) if accounting else {}
         self._store.complete_step(self.run_id, key, output, attempts=attempt, **extra)
@@ -498,7 +517,7 @@ class Context:
                 except BaseException as exc:  # noqa: BLE001 - re-raised below
                     errors.append(exc)
         if errors:
-            self._store.fail_step(self.run_id, key, _format_exc(errors[0]), attempts=1)
+            self._step_failed(key, errors[0], 1)
             raise errors[0]
         if suspended:
             raise Suspended(waiting, wake_at=min(wake_times) if wake_times else None)
@@ -903,7 +922,7 @@ def load_workflow(ref: str) -> Workflow:
     try:
         if path_or_module.endswith(".py"):
             path = Path(path_or_module)
-            module_name = "rewindable_wf_" + hashlib.sha1(str(path).encode()).hexdigest()[:10]
+            module_name = _script_module(path_or_module)
             module = sys.modules.get(module_name)
             if module is None:
                 spec = importlib.util.spec_from_file_location(module_name, path)
@@ -932,6 +951,48 @@ def load_workflow(ref: str) -> Workflow:
         raise
     except Exception as exc:
         raise WorkflowNotFound(f"cannot import workflow {ref}: {exc}") from exc
+
+
+def _script_module(path: str) -> str:
+    """The module name a workflow script is loaded under by :func:`load_workflow`."""
+    return "rewindable_wf_" + hashlib.sha1(str(Path(path)).encode()).hexdigest()[:10]
+
+
+def _replayed_failure(rec: StepRecord, workflow: str) -> StepFailed:
+    """Rebuild a handled step failure: a :class:`StepFailed` that is also an instance of
+    the original exception class if that class is loaded, with its name and message,
+    so the same ``except`` clause catches it and ``f"{type(e).__name__}: {e}"`` matches."""
+    failure = rec.failure or {}
+    type_ref = str(failure.get("type") or "builtins:Exception")
+    message = str(failure.get("message") or "")
+    module, _, qualname = type_ref.partition(":")
+    original = _loaded_exception(module, qualname, workflow)
+    attrs = {"__module__": module, "__qualname__": qualname}
+    try:
+        cls = type(qualname.rsplit(".", 1)[-1], (StepFailed, original) if original else (StepFailed,), attrs)
+        exc = cls.__new__(cls, message)  # the original's __init__ may want other arguments
+    except Exception:  # noqa: BLE001 - an exception class that cannot be mixed in
+        cls = type(qualname.rsplit(".", 1)[-1], (StepFailed,), attrs)
+        exc = cls.__new__(cls, message)
+    exc.key, exc.name, exc.error, exc.message = rec.key, rec.name, rec.error or "", message
+    return exc
+
+
+def _loaded_exception(module: str, qualname: str, workflow: str) -> type[Exception] | None:
+    """The exception class ``module:qualname`` if its module is already imported. Names
+    from the journal are only looked up, never imported. A workflow script is
+    ``__main__`` when run directly and a ``rewindable_wf_*`` module when resumed."""
+    candidates = [module]
+    path = workflow.rpartition(":")[0]
+    if path.endswith(".py") and module in ("__main__", _script_module(path)):
+        candidates = [_script_module(path), "__main__"]
+    for name in candidates:
+        obj: Any = sys.modules.get(name)
+        for part in qualname.split("."):
+            obj = getattr(obj, part, None)
+        if isinstance(obj, type) and issubclass(obj, Exception):
+            return obj
+    return None
 
 
 def _takes_input(fn: Workflow) -> bool:
