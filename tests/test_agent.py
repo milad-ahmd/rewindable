@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 
 import pytest
@@ -79,6 +80,24 @@ def test_tool_errors_are_reported_to_the_model(engine):
     agent = Agent("a", ScriptedModel(respond), tools=[flaky])
     result = engine.run(lambda ctx: agent.run(ctx, "go").text)
     assert result.output == "handled: TimeoutError: took too long"
+
+
+def test_tool_returning_non_json_values_does_not_fail_the_run(engine):
+    @tool
+    def booked() -> dict:
+        """Book a slot."""
+        return {"at": datetime(2026, 1, 2, 9, 30), "tags": {"vip"}}
+
+    def respond(request):
+        results = tool_results(request)
+        return "got " + results[0]["content"] if results else call("booked")
+
+    agent = Agent("a", ScriptedModel(respond), tools=[booked])
+    result = engine.run(lambda ctx: agent.run(ctx, "go").text)
+    assert result.ok, result.error
+    assert result.output == 'got {"at": "2026-01-02 09:30:00", "tags": ["vip"]}'
+    step = engine.store.get_step(result.run_id, "2")
+    assert step.output == {"ok": True, "value": {"at": "2026-01-02 09:30:00", "tags": ["vip"]}}
 
 
 def test_parallel_tool_calls_run_as_branches(engine):

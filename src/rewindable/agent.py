@@ -14,6 +14,7 @@ from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from .errors import BudgetExceeded, NonDeterminismError, Suspended
 from .models import Model, text_of
 from .runtime import Context
+from .store import _encode
 
 # -- tools ------------------------------------------------------------------
 
@@ -257,13 +258,23 @@ def _guarded(found: Tool, arguments: dict) -> dict:
     """Run a tool and turn failure into data, so the journal records exactly what the model saw."""
     for attempt in range(found.retries + 1):
         try:
-            return {"ok": True, "value": found.fn(**arguments)}
+            value = found.fn(**arguments)
         except Exception as exc:  # noqa: BLE001 - reported back to the model
             if attempt < found.retries:
                 time.sleep(0.5 * 2**attempt)
                 continue
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        # A datetime or other non-JSON value would fail the run after the tool's side
+        # effect, and a resume would repeat it. The model gets text anyway, so store text.
+        return {"ok": True, "value": json.loads(json.dumps(value, ensure_ascii=False, default=_as_json))}
     raise AssertionError("unreachable")
+
+
+def _as_json(value: Any) -> Any:
+    try:
+        return _encode(value)
+    except TypeError:
+        return str(value)
 
 
 def _tool_result(use: dict, value: Any, *, error: bool = False) -> dict:
