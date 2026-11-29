@@ -408,14 +408,20 @@ def _with_code(deliver: Any) -> None:
 def _resume_answered(engine: Engine, run_id: str) -> None:
     try:
         print_result(engine.resume(run_id))
-    except RunLocked:  # the answer is saved; whoever drives the run will read it
-        print(dim(f"  {run_id} is being driven by another process right now; a worker will pick up the answer"))
+    except RunLocked:  # the answer is saved; it is read when the run is next driven
+        print(dim(f"  another process is driving {run_id}; a worker picks up the answer, or resume it once it stops"))
 
 
 def cmd_approve(engine: Engine, args: argparse.Namespace) -> int:
     run = engine.store.get_run(args.run)
     found = engine.store.get_signal(run.id, args.key)
-    if found is None or found.requested_at is None or not found.pending:
+    if found is not None and found.requested_at is not None and not found.pending:
+        print(
+            f"error: {args.key} on {run.id} is already answered; `rewindable resume {run.id}` continues it",
+            file=sys.stderr,
+        )
+        return 1
+    if found is None or found.requested_at is None:
         # Otherwise a typo is "approved", the run resumes and is still waiting.
         keys = ", ".join(s.key for s in engine.store.signals(run.id, pending_only=True)) or "nothing"
         print(f"error: {run.id} is not waiting for {args.key!r} (it is waiting for: {keys})", file=sys.stderr)

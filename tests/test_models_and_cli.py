@@ -230,7 +230,8 @@ def test_cli_approve_refuses_a_key_the_run_is_not_waiting_for(tmp_path, approval
     assert engine.store.get_signal(first.run_id, "approve-9") is None
 
     assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 0
-    assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 1  # already answered
+    assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 1
+    assert "already answered" in capsys.readouterr().err
 
 
 def test_cli_approve_while_another_process_drives_the_run(tmp_path, approval_script, capsys):
@@ -240,5 +241,5 @@ def test_cli_approve_while_another_process_drives_the_run(tmp_path, approval_scr
     assert engine.store.acquire_lease(first.run_id, "other-host:1:abc", 60)
     assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 0
     out = capsys.readouterr().out
-    assert "Approved" in out and "a worker will pick up the answer" in out
+    assert "Approved" in out and "a worker picks up the answer" in out
     assert engine.store.get_signal(first.run_id, first.waiting_for[0]).payload["approved"] is True
