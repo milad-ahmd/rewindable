@@ -13,6 +13,7 @@
 - Fix: an agent tool that returned a datetime, set or other non-JSON value failed the whole run after the tool had run, and every resume ran it again. Such values are now stored as the text the model sees.
 - Fix: a workflow script that raised while being imported stayed half-loaded in the process, so a running worker or `rewindable ui` kept failing with "has no attribute" even after the file was fixed.
 - Fix: `rewindable resume --max-cost` (or `--max-tokens`, and the same on `rewind`) replaced the run's whole budget, so the other limits were silently dropped. The flags now change only the limits they name.
+- `rewindable approve` refuses a key the run is not waiting for (a typo, or an approval already answered) and lists the ones it is, instead of reporting "Approved" while nothing changed. `approve` and `signal` no longer end in an error when a worker is already driving the run; the answer is saved and the worker uses it.
 - Fix: `rewind --to <parallel group>` replayed branches that finished before the group was resumed, so a tool inside the group was never re-run. Rewinding to a step now always re-runs everything inside it. Reported by [@mattabate](https://github.com/mattabate) in [#1](https://github.com/milad-ahmd/rewindable/issues/1).
 
 ## 0.2.0

@@ -31,7 +31,7 @@ from typing import Any
 
 from . import notify
 from .diff import CHANGED, ONLY_A, ONLY_B, REUSED, SAME, RunTotals, diff_runs
-from .errors import ApprovalCodeError, RunNotFound
+from .errors import ApprovalCodeError, RunLocked, RunNotFound
 from .runtime import Budget, CheckResult, Engine, RunResult, load_workflow
 from .store import Run, StepRecord, iter_tree
 
@@ -405,13 +405,25 @@ def _with_code(deliver: Any) -> None:
         deliver(getpass.getpass("Approval code: "))
 
 
+def _resume_answered(engine: Engine, run_id: str) -> None:
+    try:
+        print_result(engine.resume(run_id))
+    except RunLocked:  # the answer is saved; whoever drives the run will read it
+        print(dim(f"  {run_id} is being driven by another process right now; a worker will pick up the answer"))
+
+
 def cmd_approve(engine: Engine, args: argparse.Namespace) -> int:
     run = engine.store.get_run(args.run)
+    found = engine.store.get_signal(run.id, args.key)
+    if found is None or found.requested_at is None or not found.pending:
+        # Otherwise a typo is "approved", the run resumes and is still waiting.
+        keys = ", ".join(s.key for s in engine.store.signals(run.id, pending_only=True)) or "nothing"
+        print(f"error: {run.id} is not waiting for {args.key!r} (it is waiting for: {keys})", file=sys.stderr)
+        return 1
     _with_code(lambda code: engine.approve(run.id, args.key, approved=not args.reject, note=args.note or "", code=code))
     print(f"{'Rejected' if args.reject else 'Approved'} {args.key} on {run.id}.")
-    if args.no_resume:
-        return 0
-    print_result(engine.resume(run.id))
+    if not args.no_resume:
+        _resume_answered(engine, run.id)
     return 0
 
 
@@ -424,7 +436,7 @@ def cmd_signal(engine: Engine, args: argparse.Namespace) -> int:
     _with_code(lambda code: engine.signal(run.id, args.key, payload, code=code))
     print(f"Delivered {args.key} to {run.id}.")
     if not args.no_resume:
-        print_result(engine.resume(run.id))
+        _resume_answered(engine, run.id)
     return 0
 
 

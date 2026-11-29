@@ -218,3 +218,27 @@ def test_cli_max_cost_keeps_the_other_limits(tmp_path, approval_script, capsys):
     assert main(["--db", db, "rewind", first.run_id, "--to", "1", "--max-tokens", "900"]) == 0
     child = next(r for r in engine.store.list_runs() if r.parent_run_id == first.run_id)
     assert child.budget == {"max_cost_usd": 5.0, "max_tokens": 900, "max_llm_calls": 3}
+
+
+def test_cli_approve_refuses_a_key_the_run_is_not_waiting_for(tmp_path, approval_script, capsys):
+    db = str(tmp_path / "runs.db")
+    engine = Engine(db)
+    first = engine.run(approval_script, "1.0.0")
+    assert main(["--db", db, "approve", first.run_id, "approve-9"]) == 1
+    err = capsys.readouterr().err
+    assert "not waiting for 'approve-9'" in err and first.waiting_for[0] in err
+    assert engine.store.get_signal(first.run_id, "approve-9") is None
+
+    assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 0
+    assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 1  # already answered
+
+
+def test_cli_approve_while_another_process_drives_the_run(tmp_path, approval_script, capsys):
+    db = str(tmp_path / "runs.db")
+    engine = Engine(db)
+    first = engine.run(approval_script, "1.0.0")
+    assert engine.store.acquire_lease(first.run_id, "other-host:1:abc", 60)
+    assert main(["--db", db, "approve", first.run_id, first.waiting_for[0]]) == 0
+    out = capsys.readouterr().out
+    assert "Approved" in out and "a worker will pick up the answer" in out
+    assert engine.store.get_signal(first.run_id, first.waiting_for[0]).payload["approved"] is True
