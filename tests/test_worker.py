@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from rewindable import Engine, RunLocked, current_step
+from rewindable import Engine, RunLocked, WorkflowNotFound, current_step
+from rewindable.runtime import load_workflow
 from rewindable.store import Store
 
 # Workflows live at module level so the worker can import them by reference.
@@ -125,6 +126,18 @@ def test_worker_marks_unimportable_workflows_failed(engine):
     engine.work(once=True)
     run = engine.store.get_run(run_id)
     assert run.status == "failed" and "no_such_module_xyz" in run.error
+
+
+def test_a_script_that_failed_to_import_loads_once_it_is_fixed(tmp_path):
+    script = tmp_path / "flaky_import.py"
+    script.write_text("raise RuntimeError('half-written deploy')\ndef flow(ctx):\n    return 1\n")
+    ref = f"{script}:flow"
+    for _ in range(2):  # the second attempt must report the real error, not a missing attribute
+        with pytest.raises(WorkflowNotFound, match="half-written deploy"):
+            load_workflow(ref)
+    script.write_text("def flow(ctx):\n    return 2\n")
+    assert load_workflow(ref)(None) == 2
+    assert sys.path.count(str(tmp_path)) == 1
 
 
 def test_work_loop_stops_on_event(engine):

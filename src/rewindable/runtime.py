@@ -911,8 +911,15 @@ def load_workflow(ref: str) -> Workflow:
                     raise WorkflowNotFound(f"cannot load {path}")
                 module = importlib.util.module_from_spec(spec)
                 sys.modules[module_name] = module
-                sys.path.insert(0, str(path.parent))
-                spec.loader.exec_module(module)
+                if str(path.parent) not in sys.path:
+                    sys.path.insert(0, str(path.parent))
+                try:
+                    spec.loader.exec_module(module)
+                except BaseException:
+                    # Like a failed import: don't leave a half-run module behind for a
+                    # long-lived worker or UI to keep handing out after the file is fixed.
+                    del sys.modules[module_name]
+                    raise
         else:
             if "" not in sys.path:
                 sys.path.insert(0, "")
